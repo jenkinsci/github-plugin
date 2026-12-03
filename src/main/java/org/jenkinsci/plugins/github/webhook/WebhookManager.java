@@ -171,14 +171,7 @@ public class WebhookManager {
             LOGGER.debug("There are no github repos configured to allow webhook management for: {}", name);
             return null;
         }
-        com.google.common.base.Optional<GHRepository> repoWithAdminAccess = reposAllowedtoManageWebhooks
-                .firstMatch(withAdminAccess());
-        if (!repoWithAdminAccess.isPresent()) {
-            LOGGER.info("None of the github repos configured have admin access for: {}", name);
-            return null;
-        }
-        GHRepository repo = repoWithAdminAccess.get();
-        return repo;
+        return reposAllowedtoManageWebhooks.first().get();
     }
 
     /**

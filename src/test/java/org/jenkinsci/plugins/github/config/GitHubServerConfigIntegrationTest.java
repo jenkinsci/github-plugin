@@ -5,12 +5,14 @@ import com.cloudbees.plugins.credentials.CredentialsProvider;
 import com.cloudbees.plugins.credentials.CredentialsScope;
 import com.cloudbees.plugins.credentials.CredentialsStore;
 import com.cloudbees.plugins.credentials.domains.Domain;
+import com.cloudbees.plugins.credentials.impl.UsernamePasswordCredentialsImpl;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
 import net.sf.json.JSONObject;
 import hudson.security.GlobalMatrixAuthorizationStrategy;
 import hudson.util.Secret;
+import hudson.util.ListBoxModel;
 import jenkins.model.Jenkins;
 import org.jenkinsci.plugins.plaincredentials.impl.StringCredentialsImpl;
 import org.htmlunit.HttpMethod;
@@ -35,8 +37,10 @@ import java.util.HashMap;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasItems;
 import static org.hamcrest.Matchers.isEmptyOrNullString;
 import static org.hamcrest.Matchers.not;
+import static org.jenkinsci.plugins.github.config.GitHubServerConfig.GITHUB_URL;
 
 /**
  * Integration counterpart of GitHubServerConfigTest
@@ -57,6 +61,24 @@ class GitHubServerConfigIntegrationTest {
         setupAttackerServer();
     }
 
+    @Test
+    void shouldOfferPatAndGitHubAppCompatibleCredentials() throws Exception {
+        setupCredentials("pat", "pat-token");
+        CredentialsStore store = CredentialsProvider.lookupStores(j.jenkins).iterator().next();
+        store.addCredentials(Domain.global(), new UsernamePasswordCredentialsImpl(
+                CredentialsScope.GLOBAL,
+                "github-app",
+                "",
+                "app-id",
+                "installation-token"
+        ));
+
+        GitHubServerConfig.DescriptorImpl descriptor =
+                j.jenkins.getDescriptorByType(GitHubServerConfig.DescriptorImpl.class);
+        ListBoxModel credentials = descriptor.doFillCredentialsIdItems(GITHUB_URL, "");
+
+        assertThat(credentials.stream().map(option -> option.value).toList(), hasItems("pat", "github-app"));
+    }
 
     @AfterEach
     void stopServer() {
@@ -66,7 +88,7 @@ class GitHubServerConfigIntegrationTest {
     private void setupAttackerServer() throws Exception {
         this.server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
         this.attackerServlet = new AttackerServlet();
-        this.server.createContext("/user", this.attackerServlet);
+        this.server.createContext("/rate_limit", this.attackerServlet);
         this.server.start();
         InetSocketAddress addr = this.server.getAddress();
         this.attackerUrl = String.format("http://%s:%d", addr.getHostString(), addr.getPort());
@@ -144,19 +166,24 @@ class GitHubServerConfigIntegrationTest {
         @Override
         public void handle(HttpExchange he) throws IOException {
             if ("GET".equals(he.getRequestMethod())) {
-                this.onUser(he);
+                this.onRateLimit(he);
             } else {
                 he.sendResponseHeaders(HttpURLConnection.HTTP_BAD_METHOD, -1);
             }
         }
         
-        private void onUser(HttpExchange he) throws IOException {
+        private void onRateLimit(HttpExchange he) throws IOException {
             secretCreds = he.getRequestHeaders().getFirst("Authorization");
-            String response = JSONObject.fromObject(
-                    new HashMap<String, Object>() {{
-                        put("login", "alice");
-                    }}
-            ).toString();
+            HashMap<String, Object> rate = new HashMap<>();
+            rate.put("limit", 5000);
+            rate.put("remaining", 4999);
+            rate.put("reset", System.currentTimeMillis() / 1000 + 3600);
+            HashMap<String, Object> resources = new HashMap<>();
+            resources.put("core", rate);
+            HashMap<String, Object> responseData = new HashMap<>();
+            responseData.put("resources", resources);
+            responseData.put("rate", rate);
+            String response = JSONObject.fromObject(responseData).toString();
             byte[] body = response.getBytes(StandardCharsets.UTF_8);
             he.sendResponseHeaders(HttpURLConnection.HTTP_OK, body.length);
             try (OutputStream os = he.getResponseBody()) {
