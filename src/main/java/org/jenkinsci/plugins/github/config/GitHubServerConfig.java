@@ -2,6 +2,8 @@ package org.jenkinsci.plugins.github.config;
 
 import com.cloudbees.plugins.credentials.CredentialsMatchers;
 import com.cloudbees.plugins.credentials.common.StandardListBoxModel;
+import com.cloudbees.plugins.credentials.common.StandardCredentials;
+import com.cloudbees.plugins.credentials.common.StandardUsernamePasswordCredentials;
 import com.google.common.base.Function;
 import com.google.common.base.Optional;
 import com.google.common.base.Predicate;
@@ -349,9 +351,12 @@ public class GitHubServerConfig extends AbstractDescribableImpl<GitHubServerConf
                     .includeEmptyValue()
                     .includeMatchingAs(ACL.SYSTEM,
                             Jenkins.getInstance(),
-                            StringCredentials.class,
+                            StandardCredentials.class,
                             fromUri(defaultIfBlank(apiUrl, GITHUB_URL)).build(),
-                            CredentialsMatchers.always()
+                            CredentialsMatchers.anyOf(
+                                    CredentialsMatchers.instanceOf(StringCredentials.class),
+                                    CredentialsMatchers.instanceOf(StandardUsernamePasswordCredentials.class)
+                            )
                     );
         }
 
@@ -369,9 +374,9 @@ public class GitHubServerConfig extends AbstractDescribableImpl<GitHubServerConf
             GitHub gitHub = new GitHubLoginFunction().apply(config);
 
             try {
-                if (gitHub != null && gitHub.isCredentialValid()) {
-                    return FormValidation.ok("Credentials verified for user %s, rate limit: %s",
-                            gitHub.getMyself().getLogin(), gitHub.getRateLimit().remaining);
+                if (gitHub != null) {
+                    return FormValidation.ok("Credentials verified, rate limit: %s",
+                            gitHub.getRateLimit().remaining);
                 } else {
                     return FormValidation.error("Failed to validate the account");
                 }

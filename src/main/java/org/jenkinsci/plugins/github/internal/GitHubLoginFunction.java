@@ -1,17 +1,23 @@
 package org.jenkinsci.plugins.github.internal;
 
 import com.cloudbees.jenkins.GitHubWebHook;
+import com.cloudbees.plugins.credentials.common.StandardCredentials;
+import com.cloudbees.plugins.credentials.common.StandardUsernamePasswordCredentials;
+import hudson.util.Secret;
 import io.jenkins.plugins.okhttp.api.JenkinsOkHttpClient;
 import okhttp3.Cache;
 import okhttp3.OkHttpClient;
 import jenkins.model.Jenkins;
 import org.jenkinsci.plugins.github.config.GitHubServerConfig;
 import org.jenkinsci.plugins.github.util.misc.NullSafeFunction;
+import org.jenkinsci.plugins.plaincredentials.StringCredentials;
 import org.kohsuke.accmod.Restricted;
 import org.kohsuke.accmod.restrictions.NoExternalUse;
 import org.kohsuke.github.GitHub;
 import org.kohsuke.github.GitHubBuilder;
 import org.kohsuke.github.RateLimitHandler;
+import org.kohsuke.github.authorization.AuthorizationProvider;
+import org.kohsuke.github.authorization.ImmutableAuthorizationProvider;
 import org.kohsuke.github.extras.okhttp3.OkHttpGitHubConnector;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -23,7 +29,9 @@ import java.net.MalformedURLException;
 import java.net.Proxy;
 import java.net.URL;
 
+import static com.cloudbees.plugins.credentials.CredentialsProvider.findCredentialByIdInItemGroup;
 import static org.apache.commons.lang3.StringUtils.defaultIfBlank;
+import static org.apache.commons.lang3.StringUtils.isBlank;
 import static org.apache.commons.lang3.StringUtils.isNotBlank;
 import static org.jenkinsci.plugins.github.config.GitHubServerConfig.GITHUB_URL;
 import static org.jenkinsci.plugins.github.config.GitHubServerConfig.tokenFor;
@@ -65,17 +73,15 @@ public class GitHubLoginFunction extends NullSafeFunction<GitHubServerConfig, Gi
      * Called by {@link #apply(Object)}
      * Logins to GH and returns client instance
      *
-     * @param github config where token saved
+     * @param github config with the credentials identifier
      *
      * @return authorized client or null on login error
      */
     @Override
     @CheckForNull
     protected GitHub applyNullSafe(@NonNull GitHubServerConfig github) {
-        String accessToken = tokenFor(github.getCredentialsId());
-
         GitHubBuilder builder = new GitHubBuilder()
-                .withOAuthToken(accessToken)
+                .withAuthorizationProvider(authorizationProvider(github.getCredentialsId()))
                 .withConnector(connector(github))
                 .withRateLimitHandler(RateLimitHandler.FAIL);
         try {
@@ -88,6 +94,38 @@ public class GitHubLoginFunction extends NullSafeFunction<GitHubServerConfig, Gi
             LOGGER.warn("Failed to login with creds {}", github.getCredentialsId(), e);
             return null;
         }
+    }
+
+    /**
+     * Resolves credentials for each request so renewable credentials can refresh their token.
+     *
+     * @param credentialsId configured Jenkins credentials identifier
+     * @return dynamic GitHub authorization provider
+     */
+    private AuthorizationProvider authorizationProvider(String credentialsId) {
+        return () -> {
+            StandardCredentials credentials = findCredentialByIdInItemGroup(
+                    credentialsId,
+                    StandardCredentials.class,
+                    null,
+                    null,
+                    null
+            );
+
+            String token;
+            if (credentials instanceof StringCredentials) {
+                token = ((StringCredentials) credentials).getSecret().getPlainText();
+            } else if (credentials instanceof StandardUsernamePasswordCredentials) {
+                token = Secret.toString(((StandardUsernamePasswordCredentials) credentials).getPassword());
+            } else {
+                token = tokenFor(credentialsId);
+            }
+
+            if (isBlank(token)) {
+                throw new IOException("GitHub credentials are empty for id " + credentialsId);
+            }
+            return ImmutableAuthorizationProvider.fromOauthToken(token).getEncodedAuthorization();
+        };
     }
 
     /**
