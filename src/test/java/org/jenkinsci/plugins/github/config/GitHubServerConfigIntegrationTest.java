@@ -10,9 +10,12 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
 import net.sf.json.JSONObject;
+import hudson.security.ACL;
+import hudson.security.ACLContext;
 import hudson.security.GlobalMatrixAuthorizationStrategy;
-import hudson.util.Secret;
+import hudson.util.FormValidation;
 import hudson.util.ListBoxModel;
+import hudson.util.Secret;
 import jenkins.model.Jenkins;
 import org.jenkinsci.plugins.github_branch_source.GitHubAppCredentials;
 import org.jenkinsci.plugins.plaincredentials.impl.StringCredentialsImpl;
@@ -38,6 +41,8 @@ import java.util.HashMap;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.greaterThan;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasItems;
 import static org.hamcrest.Matchers.isEmptyOrNullString;
@@ -99,6 +104,7 @@ class GitHubServerConfigIntegrationTest {
         this.server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
         this.attackerServlet = new AttackerServlet();
         this.server.createContext("/rate_limit", this.attackerServlet);
+        this.server.createContext("/user", this.attackerServlet);
         this.server.start();
         InetSocketAddress addr = this.server.getAddress();
         this.attackerUrl = String.format("http://%s:%d", addr.getHostString(), addr.getPort());
@@ -161,6 +167,39 @@ class GitHubServerConfigIntegrationTest {
         }
     }
 
+    @Test
+    void shouldVerifyPatForAuthenticatedUser() throws Exception {
+        setupCredentials("pat", "pat-token");
+        GitHubServerConfig.DescriptorImpl descriptor =
+                j.jenkins.getDescriptorByType(GitHubServerConfig.DescriptorImpl.class);
+
+        FormValidation validation;
+        try (ACLContext ignored = ACL.as2(ACL.SYSTEM2)) {
+            validation = descriptor.doVerifyCredentials(attackerUrl, "pat");
+        }
+
+        assertThat(validation.getMessage(), validation.kind, equalTo(FormValidation.Kind.OK));
+        assertThat(validation.getMessage(), containsString("Credentials verified for user alice"));
+        assertThat(attackerServlet.userRequests, greaterThan(0));
+    }
+
+    @Test
+    void shouldVerifyGitHubAppWithoutUserEndpoint() throws Exception {
+        CredentialsStore store = CredentialsProvider.lookupStores(j.jenkins).iterator().next();
+        store.addCredentials(Domain.global(), new TestGitHubAppCredentials("github-app", "installation-token"));
+        GitHubServerConfig.DescriptorImpl descriptor =
+                j.jenkins.getDescriptorByType(GitHubServerConfig.DescriptorImpl.class);
+
+        FormValidation validation;
+        try (ACLContext ignored = ACL.as2(ACL.SYSTEM2)) {
+            validation = descriptor.doVerifyCredentials(attackerUrl, "github-app");
+        }
+
+        assertThat(validation.getMessage(), validation.kind, equalTo(FormValidation.Kind.OK));
+        assertThat(validation.getMessage(), containsString("Credentials verified, rate limit:"));
+        assertThat(attackerServlet.userRequests, equalTo(0));
+    }
+
     private void setupCredentials(String credentialId, String secret) throws Exception {
         CredentialsStore store = CredentialsProvider.lookupStores(j.jenkins).iterator().next();
         // currently not required to follow the UI restriction in terms of path constraint when hitting directly the URL
@@ -172,16 +211,27 @@ class GitHubServerConfigIntegrationTest {
     private static class AttackerServlet implements HttpHandler {
 
         public String secretCreds;
+        private int userRequests;
 
         @Override
         public void handle(HttpExchange he) throws IOException {
-            if ("GET".equals(he.getRequestMethod())) {
-                this.onRateLimit(he);
-            } else {
+            if (!"GET".equals(he.getRequestMethod())) {
                 he.sendResponseHeaders(HttpURLConnection.HTTP_BAD_METHOD, -1);
+            } else if ("/user".equals(he.getRequestURI().getPath())) {
+                this.onUser(he);
+            } else {
+                this.onRateLimit(he);
             }
         }
-        
+
+        private void onUser(HttpExchange he) throws IOException {
+            secretCreds = he.getRequestHeaders().getFirst("Authorization");
+            userRequests++;
+            HashMap<String, Object> responseData = new HashMap<>();
+            responseData.put("login", "alice");
+            writeJson(he, responseData);
+        }
+
         private void onRateLimit(HttpExchange he) throws IOException {
             secretCreds = he.getRequestHeaders().getFirst("Authorization");
             HashMap<String, Object> rate = new HashMap<>();
@@ -190,15 +240,36 @@ class GitHubServerConfigIntegrationTest {
             rate.put("reset", System.currentTimeMillis() / 1000 + 3600);
             HashMap<String, Object> resources = new HashMap<>();
             resources.put("core", rate);
+            resources.put("search", rate);
+            resources.put("graphql", rate);
+            resources.put("integration_manifest", rate);
             HashMap<String, Object> responseData = new HashMap<>();
             responseData.put("resources", resources);
             responseData.put("rate", rate);
+            writeJson(he, responseData);
+        }
+
+        private void writeJson(HttpExchange he, HashMap<String, Object> responseData) throws IOException {
             String response = JSONObject.fromObject(responseData).toString();
             byte[] body = response.getBytes(StandardCharsets.UTF_8);
             he.sendResponseHeaders(HttpURLConnection.HTTP_OK, body.length);
             try (OutputStream os = he.getResponseBody()) {
                 os.write(body);
             }
+        }
+    }
+
+    private static class TestGitHubAppCredentials extends GitHubAppCredentials {
+        private final Secret token;
+
+        TestGitHubAppCredentials(String id, String token) {
+            super(CredentialsScope.GLOBAL, id, "", "app-id", Secret.fromString("private-key"));
+            this.token = Secret.fromString(token);
+        }
+
+        @Override
+        public Secret getPassword() {
+            return token;
         }
     }
 }

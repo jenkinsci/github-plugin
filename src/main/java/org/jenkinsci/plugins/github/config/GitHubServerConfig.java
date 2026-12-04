@@ -24,6 +24,7 @@ import java.net.URL;
 import jenkins.model.Jenkins;
 import jenkins.scm.api.SCMName;
 import org.apache.commons.lang3.StringUtils;
+import org.jenkinsci.plugins.github.internal.GitHubCredentials;
 import org.jenkinsci.plugins.github.internal.GitHubLoginFunction;
 import org.jenkinsci.plugins.github.util.misc.NullSafeFunction;
 import org.jenkinsci.plugins.github.util.misc.NullSafePredicate;
@@ -44,6 +45,7 @@ import static org.apache.commons.lang3.StringUtils.defaultIfBlank;
 import static org.apache.commons.lang3.StringUtils.defaultIfEmpty;
 import static org.apache.commons.lang3.StringUtils.isNotBlank;
 import static org.jenkinsci.plugins.github.internal.GitHubCredentials.gitHubAppCredentialsMatcher;
+import static org.jenkinsci.plugins.github.internal.GitHubCredentials.isGitHubAppCredentials;
 
 /**
  * This object represents configuration of each credentials-github pair.
@@ -374,12 +376,18 @@ public class GitHubServerConfig extends AbstractDescribableImpl<GitHubServerConf
             GitHub gitHub = new GitHubLoginFunction().apply(config);
 
             try {
-                if (gitHub != null) {
-                    return FormValidation.ok("Credentials verified, rate limit: %s",
-                            gitHub.getRateLimit().remaining);
-                } else {
+                if (gitHub == null) {
                     return FormValidation.error("Failed to validate the account");
                 }
+                if (isGitHubAppCredentials(GitHubCredentials.find(credentialsId))) {
+                    return FormValidation.ok("Credentials verified, rate limit: %s",
+                            gitHub.getRateLimit().remaining);
+                }
+                if (gitHub.isCredentialValid()) {
+                    return FormValidation.ok("Credentials verified for user %s, rate limit: %s",
+                            gitHub.getMyself().getLogin(), gitHub.getRateLimit().remaining);
+                }
+                return FormValidation.error("Failed to validate the account");
             } catch (IOException e) {
                 return FormValidation.error(e, "Failed to validate the account");
             }
