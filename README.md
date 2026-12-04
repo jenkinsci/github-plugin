@@ -80,8 +80,9 @@ Jenkins needs to access. Configure these repository permissions:
 - **Webhooks: read and write** when Jenkins manages hooks
 
 The API URI configured in the GitHub App credential must match the API URL
-of the GitHub Server Config. If the app has multiple installations, the
-credential must be able to select the required installation.
+of the GitHub Server Config. Repository operations provide the repository
+owner to credentials configured to infer their installation. Credentials
+with a fixed repository-access strategy must specify the correct owner.
 
 For personal access token authentication, create a token in GitHub and save
 it as a Jenkins **Secret text** credential.

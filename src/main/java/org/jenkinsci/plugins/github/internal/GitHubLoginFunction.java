@@ -34,6 +34,7 @@ import static org.apache.commons.lang3.StringUtils.isBlank;
 import static org.apache.commons.lang3.StringUtils.isNotBlank;
 import static org.jenkinsci.plugins.github.config.GitHubServerConfig.GITHUB_URL;
 import static org.jenkinsci.plugins.github.config.GitHubServerConfig.tokenFor;
+import static org.jenkinsci.plugins.github.internal.GitHubCredentials.contextualize;
 import static org.jenkinsci.plugins.github.internal.GitHubCredentials.find;
 import static org.jenkinsci.plugins.github.internal.GitHubCredentials.isGitHubAppCredentials;
 import static org.jenkinsci.plugins.github.internal.GitHubClientCacheOps.toCacheDir;
@@ -58,16 +59,36 @@ public class GitHubLoginFunction extends NullSafeFunction<GitHubServerConfig, Gi
     private static final Logger LOGGER = LoggerFactory.getLogger(GitHubLoginFunction.class);
 
     private final OkHttpClient baseClient;
+    private final String owner;
 
     public GitHubLoginFunction() {
-        this(BASECLIENT);
+        this(BASECLIENT, null);
+    }
+
+    /**
+     * Creates a login function for repository operations owned by the supplied account.
+     *
+     * @param owner repository owner used to select a GitHub App installation
+     * @since FIXME
+     */
+    public GitHubLoginFunction(String owner) {
+        this(BASECLIENT, owner);
     }
 
     /**
      * @param baseClient client to derive each connection's client from; tests pass their own
      */
     GitHubLoginFunction(OkHttpClient baseClient) {
+        this(baseClient, null);
+    }
+
+    /**
+     * @param baseClient client to derive each connection's client from; tests pass their own
+     * @param owner repository owner used to select a GitHub App installation
+     */
+    GitHubLoginFunction(OkHttpClient baseClient, String owner) {
         this.baseClient = baseClient;
+        this.owner = owner;
     }
 
     /**
@@ -105,7 +126,7 @@ public class GitHubLoginFunction extends NullSafeFunction<GitHubServerConfig, Gi
      * @throws IOException if configured credentials are unsupported
      */
     private AuthorizationProvider authorizationProvider(String credentialsId) throws IOException {
-        StandardCredentials credentials = find(credentialsId);
+        StandardCredentials credentials = contextualize(find(credentialsId), owner);
         if (credentials instanceof StringCredentials) {
             return authorizationProvider(
                     credentialsId,
@@ -173,7 +194,8 @@ public class GitHubLoginFunction extends NullSafeFunction<GitHubServerConfig, Gi
             .proxy(getProxy(defaultIfBlank(config.getApiUrl(), GITHUB_URL)));
 
 
-        if (config.getClientCacheSize() > 0) {
+        // Owner-context clients need separate authorization and must not open the same disk cache concurrently.
+        if (config.getClientCacheSize() > 0 && owner == null) {
             Cache cache = toCacheDir().apply(config);
             builder.cache(cache);
         }
