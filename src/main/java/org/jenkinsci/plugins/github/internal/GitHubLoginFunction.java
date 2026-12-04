@@ -29,12 +29,13 @@ import java.net.MalformedURLException;
 import java.net.Proxy;
 import java.net.URL;
 
-import static com.cloudbees.plugins.credentials.CredentialsProvider.findCredentialByIdInItemGroup;
 import static org.apache.commons.lang3.StringUtils.defaultIfBlank;
 import static org.apache.commons.lang3.StringUtils.isBlank;
 import static org.apache.commons.lang3.StringUtils.isNotBlank;
 import static org.jenkinsci.plugins.github.config.GitHubServerConfig.GITHUB_URL;
 import static org.jenkinsci.plugins.github.config.GitHubServerConfig.tokenFor;
+import static org.jenkinsci.plugins.github.internal.GitHubCredentials.find;
+import static org.jenkinsci.plugins.github.internal.GitHubCredentials.isGitHubAppCredentials;
 import static org.jenkinsci.plugins.github.internal.GitHubClientCacheOps.toCacheDir;
 
 /**
@@ -80,11 +81,11 @@ public class GitHubLoginFunction extends NullSafeFunction<GitHubServerConfig, Gi
     @Override
     @CheckForNull
     protected GitHub applyNullSafe(@NonNull GitHubServerConfig github) {
-        GitHubBuilder builder = new GitHubBuilder()
-                .withAuthorizationProvider(authorizationProvider(github.getCredentialsId()))
-                .withConnector(connector(github))
-                .withRateLimitHandler(RateLimitHandler.FAIL);
         try {
+            GitHubBuilder builder = new GitHubBuilder()
+                    .withAuthorizationProvider(authorizationProvider(github.getCredentialsId()))
+                    .withConnector(connector(github))
+                    .withRateLimitHandler(RateLimitHandler.FAIL);
             if (isNotBlank(github.getApiUrl())) {
                 builder.withEndpoint(github.getApiUrl());
             }
@@ -101,31 +102,41 @@ public class GitHubLoginFunction extends NullSafeFunction<GitHubServerConfig, Gi
      *
      * @param credentialsId configured Jenkins credentials identifier
      * @return dynamic GitHub authorization provider
+     * @throws IOException if configured credentials are unsupported
      */
-    private AuthorizationProvider authorizationProvider(String credentialsId) {
-        return () -> {
-            StandardCredentials credentials = findCredentialByIdInItemGroup(
+    private AuthorizationProvider authorizationProvider(String credentialsId) throws IOException {
+        StandardCredentials credentials = find(credentialsId);
+        if (credentials instanceof StringCredentials) {
+            return authorizationProvider(
                     credentialsId,
-                    StandardCredentials.class,
-                    null,
-                    null,
-                    null
+                    ((StringCredentials) credentials).getSecret().getPlainText()
             );
+        }
+        if (isGitHubAppCredentials(credentials)) {
+            StandardUsernamePasswordCredentials gitHubAppCredentials =
+                    (StandardUsernamePasswordCredentials) credentials;
+            // GitHubAppCredentials caches installation tokens internally and refreshes them when stale.
+            return () -> encodedAuthorization(
+                    credentialsId,
+                    Secret.toString(gitHubAppCredentials.getPassword())
+            );
+        }
+        if (credentials != null) {
+            throw new IOException("Unsupported GitHub credentials type for id " + credentialsId);
+        }
+        return authorizationProvider(credentialsId, tokenFor(credentialsId));
+    }
 
-            String token;
-            if (credentials instanceof StringCredentials) {
-                token = ((StringCredentials) credentials).getSecret().getPlainText();
-            } else if (credentials instanceof StandardUsernamePasswordCredentials) {
-                token = Secret.toString(((StandardUsernamePasswordCredentials) credentials).getPassword());
-            } else {
-                token = tokenFor(credentialsId);
-            }
+    private AuthorizationProvider authorizationProvider(String credentialsId, String token) throws IOException {
+        String authorization = encodedAuthorization(credentialsId, token);
+        return () -> authorization;
+    }
 
-            if (isBlank(token)) {
-                throw new IOException("GitHub credentials are empty for id " + credentialsId);
-            }
-            return ImmutableAuthorizationProvider.fromOauthToken(token).getEncodedAuthorization();
-        };
+    private String encodedAuthorization(String credentialsId, String token) throws IOException {
+        if (isBlank(token)) {
+            throw new IOException("GitHub credentials are empty for id " + credentialsId);
+        }
+        return ImmutableAuthorizationProvider.fromOauthToken(token).getEncodedAuthorization();
     }
 
     /**

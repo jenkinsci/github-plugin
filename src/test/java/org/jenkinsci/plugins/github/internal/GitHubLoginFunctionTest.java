@@ -12,6 +12,7 @@ import hudson.util.Secret;
 import okhttp3.OkHttpClient;
 import okhttp3.Response;
 import org.jenkinsci.plugins.github.config.GitHubServerConfig;
+import org.jenkinsci.plugins.github_branch_source.GitHubAppCredentials;
 import org.jenkinsci.plugins.plaincredentials.impl.StringCredentialsImpl;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -36,6 +37,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.hasItem;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
@@ -109,27 +111,36 @@ class GitHubLoginFunctionTest {
         githubApi.stubFor(get(urlEqualTo(SECOND_REPO_PATH))
                 .withHeader("Authorization", equalTo("token " + SECOND_TOKEN))
                 .willReturn(okJson(REPO_JSON)));
+        RotatingGitHubAppCredentials gitHubAppCredentials =
+                new RotatingGitHubAppCredentials(CREDENTIALS_ID, FIRST_TOKEN);
+        assertTrue(credentialsStore.updateCredentials(Domain.global(), credentials, gitHubAppCredentials));
+
         GitHubServerConfig config = serverConfig();
         config.setClientCacheSize(0);
-
         GitHub github = new GitHubLoginFunction().apply(config);
         assertNotNull(github);
         assertEquals("repo", github.getRepository("org/repo").getName());
 
-        Credentials replacement = new UsernamePasswordCredentialsImpl(
-                CredentialsScope.GLOBAL,
-                CREDENTIALS_ID,
-                "",
-                "app-id",
-                SECOND_TOKEN
-        );
-        assertTrue(credentialsStore.updateCredentials(Domain.global(), credentials, replacement));
-
+        gitHubAppCredentials.setToken(SECOND_TOKEN);
         assertEquals("repo", github.getRepository("org/second-repo").getName());
         githubApi.verify(1, getRequestedFor(urlEqualTo(REPO_PATH))
                 .withHeader("Authorization", equalTo("token " + FIRST_TOKEN)));
         githubApi.verify(1, getRequestedFor(urlEqualTo(SECOND_REPO_PATH))
                 .withHeader("Authorization", equalTo("token " + SECOND_TOKEN)));
+    }
+
+    @Test
+    void rejectsOrdinaryUsernamePasswordCredentials() throws Exception {
+        Credentials usernamePassword = new UsernamePasswordCredentialsImpl(
+                CredentialsScope.GLOBAL,
+                CREDENTIALS_ID,
+                "",
+                "username",
+                "password"
+        );
+        assertTrue(credentialsStore.updateCredentials(Domain.global(), credentials, usernamePassword));
+
+        assertNull(new GitHubLoginFunction().apply(serverConfig()));
     }
 
     @Test
@@ -180,5 +191,23 @@ class GitHubLoginFunctionTest {
         GitHubServerConfig config = new GitHubServerConfig(CREDENTIALS_ID);
         config.setApiUrl(githubApi.baseUrl());
         return config;
+    }
+
+    private static class RotatingGitHubAppCredentials extends GitHubAppCredentials {
+        private Secret token;
+
+        RotatingGitHubAppCredentials(String id, String token) {
+            super(CredentialsScope.GLOBAL, id, "", "app-id", Secret.fromString("private-key"));
+            setToken(token);
+        }
+
+        void setToken(String token) {
+            this.token = Secret.fromString(token);
+        }
+
+        @Override
+        public Secret getPassword() {
+            return token;
+        }
     }
 }

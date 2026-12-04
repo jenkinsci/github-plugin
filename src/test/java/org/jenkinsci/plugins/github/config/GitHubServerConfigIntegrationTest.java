@@ -14,6 +14,7 @@ import hudson.security.GlobalMatrixAuthorizationStrategy;
 import hudson.util.Secret;
 import hudson.util.ListBoxModel;
 import jenkins.model.Jenkins;
+import org.jenkinsci.plugins.github_branch_source.GitHubAppCredentials;
 import org.jenkinsci.plugins.plaincredentials.impl.StringCredentialsImpl;
 import org.htmlunit.HttpMethod;
 import org.htmlunit.Page;
@@ -37,6 +38,7 @@ import java.util.HashMap;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasItems;
 import static org.hamcrest.Matchers.isEmptyOrNullString;
 import static org.hamcrest.Matchers.not;
@@ -67,10 +69,17 @@ class GitHubServerConfigIntegrationTest {
         CredentialsStore store = CredentialsProvider.lookupStores(j.jenkins).iterator().next();
         store.addCredentials(Domain.global(), new UsernamePasswordCredentialsImpl(
                 CredentialsScope.GLOBAL,
+                "github-user-pass",
+                "",
+                "username",
+                "password"
+        ));
+        store.addCredentials(Domain.global(), new GitHubAppCredentials(
+                CredentialsScope.GLOBAL,
                 "github-app",
                 "",
                 "app-id",
-                "installation-token"
+                Secret.fromString("private-key")
         ));
 
         GitHubServerConfig.DescriptorImpl descriptor =
@@ -78,6 +87,7 @@ class GitHubServerConfigIntegrationTest {
         ListBoxModel credentials = descriptor.doFillCredentialsIdItems(GITHUB_URL, "");
 
         assertThat(credentials.stream().map(option -> option.value).toList(), hasItems("pat", "github-app"));
+        assertThat(credentials.stream().map(option -> option.value).toList(), not(hasItem("github-user-pass")));
     }
 
     @AfterEach

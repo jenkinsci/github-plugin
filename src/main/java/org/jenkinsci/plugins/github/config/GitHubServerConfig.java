@@ -3,7 +3,6 @@ package org.jenkinsci.plugins.github.config;
 import com.cloudbees.plugins.credentials.CredentialsMatchers;
 import com.cloudbees.plugins.credentials.common.StandardListBoxModel;
 import com.cloudbees.plugins.credentials.common.StandardCredentials;
-import com.cloudbees.plugins.credentials.common.StandardUsernamePasswordCredentials;
 import com.google.common.base.Function;
 import com.google.common.base.Optional;
 import com.google.common.base.Predicate;
@@ -44,6 +43,7 @@ import static com.cloudbees.plugins.credentials.domains.URIRequirementBuilder.fr
 import static org.apache.commons.lang3.StringUtils.defaultIfBlank;
 import static org.apache.commons.lang3.StringUtils.defaultIfEmpty;
 import static org.apache.commons.lang3.StringUtils.isNotBlank;
+import static org.jenkinsci.plugins.github.internal.GitHubCredentials.gitHubAppCredentialsMatcher;
 
 /**
  * This object represents configuration of each credentials-github pair.
@@ -355,7 +355,7 @@ public class GitHubServerConfig extends AbstractDescribableImpl<GitHubServerConf
                             fromUri(defaultIfBlank(apiUrl, GITHUB_URL)).build(),
                             CredentialsMatchers.anyOf(
                                     CredentialsMatchers.instanceOf(StringCredentials.class),
-                                    CredentialsMatchers.instanceOf(StandardUsernamePasswordCredentials.class)
+                                    gitHubAppCredentialsMatcher()
                             )
                     );
         }

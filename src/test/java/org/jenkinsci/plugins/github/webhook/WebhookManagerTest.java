@@ -96,7 +96,7 @@ public class WebhookManagerTest {
     @Test
     void shouldDoNothingOnNoAdminRights() throws Exception {
         manager.unregisterFor(nonactive, newArrayList(active));
-        verify(manager, never()).withAdminAccess();
+        verify(repo, never()).hasAdminAccess();
         verify(manager, never()).fetchHooks();
     }
 
@@ -124,12 +124,39 @@ public class WebhookManagerTest {
 
     @Test
     void shouldAttemptWebhookAccessWithoutUserAdminPermission() throws Exception {
-        doReturn(newArrayList(repo)).when(nonactive).resolve(any(Predicate.class));
+        doReturn(Collections.emptyList(), newArrayList(repo))
+                .when(nonactive).resolve(any(Predicate.class));
 
         manager.unregisterFor(nonactive, newArrayList(active));
 
         verify(manager, times(1)).fetchHooks();
         verify(repo, never()).hasAdminAccess();
+    }
+
+    @Test
+    void shouldSelectLaterPatCredentialsWithAdminPermission() throws Exception {
+        GHRepository repoWithoutAdmin = mock(GHRepository.class);
+        when(repoWithoutAdmin.hasAdminAccess()).thenReturn(false);
+        when(repo.hasAdminAccess()).thenReturn(true);
+        doReturn(newArrayList(repoWithoutAdmin, repo)).when(nonactive).resolve(any(Predicate.class));
+
+        manager.unregisterFor(nonactive, newArrayList(active));
+
+        verify(repoWithoutAdmin).hasAdminAccess();
+        verify(repo).hasAdminAccess();
+        verify(manager, times(1)).fetchHooks();
+    }
+
+    @Test
+    void shouldSkipPatCredentialsWithoutAdminPermission() throws Exception {
+        when(repo.hasAdminAccess()).thenReturn(false);
+        doReturn(newArrayList(repo), Collections.emptyList())
+                .when(nonactive).resolve(any(Predicate.class));
+
+        manager.unregisterFor(nonactive, newArrayList(active));
+
+        verify(repo).hasAdminAccess();
+        verify(manager, never()).fetchHooks();
     }
 
     @Test
