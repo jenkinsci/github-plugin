@@ -161,7 +161,7 @@ public class GitHubRepositoryName {
      * @since 1.13.0
      */
     public Iterable<GHRepository> resolve(Predicate<GitHubServerConfig> predicate) {
-        return from(GitHubPlugin.configuration().findGithubConfig(and(withHost(host), predicate)))
+        return from(GitHubPlugin.configuration().findGithubConfig(and(withHost(host), predicate), userName))
                 .transform(toGHRepository(this))
                 .filter(notNull());
     }

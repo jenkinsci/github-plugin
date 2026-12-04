@@ -1,10 +1,19 @@
 package org.jenkinsci.plugins.github.internal;
 
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
+import com.cloudbees.plugins.credentials.Credentials;
+import com.cloudbees.plugins.credentials.CredentialsProvider;
+import com.cloudbees.plugins.credentials.CredentialsScope;
+import com.cloudbees.plugins.credentials.CredentialsStore;
+import com.cloudbees.plugins.credentials.domains.Domain;
+import com.cloudbees.plugins.credentials.impl.UsernamePasswordCredentialsImpl;
 import hudson.Functions;
+import hudson.util.Secret;
 import okhttp3.OkHttpClient;
 import okhttp3.Response;
 import org.jenkinsci.plugins.github.config.GitHubServerConfig;
+import org.jenkinsci.plugins.github_branch_source.GitHubAppCredentials;
+import org.jenkinsci.plugins.plaincredentials.impl.StringCredentialsImpl;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -28,15 +37,21 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.hasItem;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 @WithJenkins
 class GitHubLoginFunctionTest {
 
     private static final String REPO_PATH = "/repos/org/repo";
+    private static final String SECOND_REPO_PATH = "/repos/org/second-repo";
     private static final String REPO_JSON =
             "{\"id\": 1, \"name\": \"repo\", \"full_name\": \"org/repo\", \"owner\": {\"login\": \"org\"}}";
+    private static final String CREDENTIALS_ID = "creds";
+    private static final String FIRST_TOKEN = "first-token";
+    private static final String SECOND_TOKEN = "second-token";
 
     @RegisterExtension
     static WireMockExtension githubApi = WireMockExtension.newInstance()
@@ -44,10 +59,20 @@ class GitHubLoginFunctionTest {
             .build();
 
     private JenkinsRule jRule;
+    private CredentialsStore credentialsStore;
+    private Credentials credentials;
 
     @BeforeEach
-    void setUp(JenkinsRule rule) {
+    void setUp(JenkinsRule rule) throws Exception {
         jRule = rule;
+        credentialsStore = CredentialsProvider.lookupStores(jRule.jenkins).iterator().next();
+        credentials = new StringCredentialsImpl(
+                CredentialsScope.GLOBAL,
+                CREDENTIALS_ID,
+                "",
+                Secret.fromString(FIRST_TOKEN)
+        );
+        assertTrue(credentialsStore.addCredentials(Domain.global(), credentials));
     }
 
     @Test
@@ -76,6 +101,46 @@ class GitHubLoginFunctionTest {
 
         assertThat(application, hasItem("GET " + REPO_PATH));
         assertThat(network, hasItem("GET " + REPO_PATH + " 200"));
+    }
+
+    @Test
+    void resolvesRenewableCredentialsForEveryRequest() throws Exception {
+        githubApi.stubFor(get(urlEqualTo(REPO_PATH))
+                .withHeader("Authorization", equalTo("token " + FIRST_TOKEN))
+                .willReturn(okJson(REPO_JSON)));
+        githubApi.stubFor(get(urlEqualTo(SECOND_REPO_PATH))
+                .withHeader("Authorization", equalTo("token " + SECOND_TOKEN))
+                .willReturn(okJson(REPO_JSON)));
+        RotatingGitHubAppCredentials gitHubAppCredentials =
+                new RotatingGitHubAppCredentials(CREDENTIALS_ID, FIRST_TOKEN);
+        assertTrue(credentialsStore.updateCredentials(Domain.global(), credentials, gitHubAppCredentials));
+
+        GitHubServerConfig config = serverConfig();
+        config.setClientCacheSize(0);
+        GitHub github = new GitHubLoginFunction().apply(config);
+        assertNotNull(github);
+        assertEquals("repo", github.getRepository("org/repo").getName());
+
+        gitHubAppCredentials.setToken(SECOND_TOKEN);
+        assertEquals("repo", github.getRepository("org/second-repo").getName());
+        githubApi.verify(1, getRequestedFor(urlEqualTo(REPO_PATH))
+                .withHeader("Authorization", equalTo("token " + FIRST_TOKEN)));
+        githubApi.verify(1, getRequestedFor(urlEqualTo(SECOND_REPO_PATH))
+                .withHeader("Authorization", equalTo("token " + SECOND_TOKEN)));
+    }
+
+    @Test
+    void rejectsOrdinaryUsernamePasswordCredentials() throws Exception {
+        Credentials usernamePassword = new UsernamePasswordCredentialsImpl(
+                CredentialsScope.GLOBAL,
+                CREDENTIALS_ID,
+                "",
+                "username",
+                "password"
+        );
+        assertTrue(credentialsStore.updateCredentials(Domain.global(), credentials, usernamePassword));
+
+        assertNull(new GitHubLoginFunction().apply(serverConfig()));
     }
 
     @Test
@@ -123,8 +188,26 @@ class GitHubLoginFunctionTest {
     }
 
     private static GitHubServerConfig serverConfig() {
-        GitHubServerConfig config = new GitHubServerConfig("creds");
+        GitHubServerConfig config = new GitHubServerConfig(CREDENTIALS_ID);
         config.setApiUrl(githubApi.baseUrl());
         return config;
+    }
+
+    private static class RotatingGitHubAppCredentials extends GitHubAppCredentials {
+        private Secret token;
+
+        RotatingGitHubAppCredentials(String id, String token) {
+            super(CredentialsScope.GLOBAL, id, "", "app-id", Secret.fromString("private-key"));
+            setToken(token);
+        }
+
+        void setToken(String token) {
+            this.token = Secret.fromString(token);
+        }
+
+        @Override
+        public Secret getPassword() {
+            return token;
+        }
     }
 }

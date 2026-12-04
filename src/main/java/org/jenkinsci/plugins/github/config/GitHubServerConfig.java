@@ -2,6 +2,7 @@ package org.jenkinsci.plugins.github.config;
 
 import com.cloudbees.plugins.credentials.CredentialsMatchers;
 import com.cloudbees.plugins.credentials.common.StandardListBoxModel;
+import com.cloudbees.plugins.credentials.common.StandardCredentials;
 import com.google.common.base.Function;
 import com.google.common.base.Optional;
 import com.google.common.base.Predicate;
@@ -20,9 +21,13 @@ import hudson.util.Secret;
 import java.io.IOException;
 import java.net.MalformedURLException;
 import java.net.URL;
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
 import jenkins.model.Jenkins;
 import jenkins.scm.api.SCMName;
 import org.apache.commons.lang3.StringUtils;
+import org.jenkinsci.plugins.github.internal.GitHubCredentials;
 import org.jenkinsci.plugins.github.internal.GitHubLoginFunction;
 import org.jenkinsci.plugins.github.util.misc.NullSafeFunction;
 import org.jenkinsci.plugins.github.util.misc.NullSafePredicate;
@@ -42,6 +47,8 @@ import static com.cloudbees.plugins.credentials.domains.URIRequirementBuilder.fr
 import static org.apache.commons.lang3.StringUtils.defaultIfBlank;
 import static org.apache.commons.lang3.StringUtils.defaultIfEmpty;
 import static org.apache.commons.lang3.StringUtils.isNotBlank;
+import static org.jenkinsci.plugins.github.internal.GitHubCredentials.gitHubAppCredentialsMatcher;
+import static org.jenkinsci.plugins.github.internal.GitHubCredentials.isGitHubAppCredentials;
 
 /**
  * This object represents configuration of each credentials-github pair.
@@ -108,6 +115,7 @@ public class GitHubServerConfig extends AbstractDescribableImpl<GitHubServerConf
      * To avoid creation of new one on every login with this config
      */
     private transient GitHub cachedClient;
+    private transient Map<String, GitHub> contextualizedClients;
 
     @DataBoundConstructor
     public GitHubServerConfig(String credentialsId) {
@@ -232,6 +240,35 @@ public class GitHubServerConfig extends AbstractDescribableImpl<GitHubServerConf
     }
 
     /**
+     * Returns a cached GitHub client contextualized for a repository owner.
+     *
+     * @param owner repository owner
+     * @return cached GitHub client or {@code null}
+     * @since FIXME
+     */
+    protected synchronized GitHub getCachedClient(String owner) {
+        return contextualizedClients != null ? contextualizedClients.get(cacheKey(owner)) : null;
+    }
+
+    /**
+     * Caches a GitHub client contextualized for a repository owner.
+     *
+     * @param owner repository owner
+     * @param client GitHub client
+     * @since FIXME
+     */
+    protected synchronized void setCachedClient(String owner, GitHub client) {
+        if (contextualizedClients == null) {
+            contextualizedClients = new HashMap<>();
+        }
+        contextualizedClients.put(cacheKey(owner), client);
+    }
+
+    private static String cacheKey(String owner) {
+        return defaultIfEmpty(owner, "").toLowerCase(Locale.ROOT);
+    }
+
+    /**
      * Checks GH url for equality to default api url
      *
      * @param apiUrl should be not blank and not equal to default url to return true
@@ -251,6 +288,18 @@ public class GitHubServerConfig extends AbstractDescribableImpl<GitHubServerConf
     @CheckForNull
     public static Function<GitHubServerConfig, GitHub> loginToGithub() {
         return new ClientCacheFunction();
+    }
+
+    /**
+     * Converts server config to an authorized GitHub instance for a repository owner.
+     *
+     * @param owner repository owner used to select a GitHub App installation
+     * @return function to convert config to a GitHub instance
+     * @since FIXME
+     */
+    @CheckForNull
+    public static Function<GitHubServerConfig, GitHub> loginToGithub(String owner) {
+        return new ClientCacheFunction(owner);
     }
 
     /**
@@ -349,9 +398,12 @@ public class GitHubServerConfig extends AbstractDescribableImpl<GitHubServerConf
                     .includeEmptyValue()
                     .includeMatchingAs(ACL.SYSTEM,
                             Jenkins.getInstance(),
-                            StringCredentials.class,
+                            StandardCredentials.class,
                             fromUri(defaultIfBlank(apiUrl, GITHUB_URL)).build(),
-                            CredentialsMatchers.always()
+                            CredentialsMatchers.anyOf(
+                                    CredentialsMatchers.instanceOf(StringCredentials.class),
+                                    gitHubAppCredentialsMatcher()
+                            )
                     );
         }
 
@@ -369,12 +421,18 @@ public class GitHubServerConfig extends AbstractDescribableImpl<GitHubServerConf
             GitHub gitHub = new GitHubLoginFunction().apply(config);
 
             try {
-                if (gitHub != null && gitHub.isCredentialValid()) {
-                    return FormValidation.ok("Credentials verified for user %s, rate limit: %s",
-                            gitHub.getMyself().getLogin(), gitHub.getRateLimit().remaining);
-                } else {
+                if (gitHub == null) {
                     return FormValidation.error("Failed to validate the account");
                 }
+                if (isGitHubAppCredentials(GitHubCredentials.find(credentialsId))) {
+                    return FormValidation.ok("Credentials verified, rate limit: %s",
+                            gitHub.getRateLimit().remaining);
+                }
+                if (gitHub.isCredentialValid()) {
+                    return FormValidation.ok("Credentials verified for user %s, rate limit: %s",
+                            gitHub.getMyself().getLogin(), gitHub.getRateLimit().remaining);
+                }
+                return FormValidation.error("Failed to validate the account");
             } catch (IOException e) {
                 return FormValidation.error(e, "Failed to validate the account");
             }
@@ -405,12 +463,30 @@ public class GitHubServerConfig extends AbstractDescribableImpl<GitHubServerConf
      * has {@link #loginToGithub()} static factory
      */
     private static class ClientCacheFunction extends NullSafeFunction<GitHubServerConfig, GitHub> {
+        private final String owner;
+
+        ClientCacheFunction() {
+            this(null);
+        }
+
+        ClientCacheFunction(String owner) {
+            this.owner = owner;
+        }
+
         @Override
         protected GitHub applyNullSafe(@NonNull GitHubServerConfig github) {
-            if (github.getCachedClient() == null) {
-                github.setCachedClient(new GitHubLoginFunction().apply(github));
+            boolean contextualize = owner != null
+                    && isGitHubAppCredentials(GitHubCredentials.find(github.getCredentialsId()));
+            if (!contextualize) {
+                if (github.getCachedClient() == null) {
+                    github.setCachedClient(new GitHubLoginFunction().apply(github));
+                }
+                return github.getCachedClient();
             }
-            return github.getCachedClient();
+            if (github.getCachedClient(owner) == null) {
+                github.setCachedClient(owner, new GitHubLoginFunction(owner).apply(github));
+            }
+            return github.getCachedClient(owner);
         }
     }
 

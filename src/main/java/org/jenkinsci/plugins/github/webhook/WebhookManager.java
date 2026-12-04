@@ -9,9 +9,9 @@ import hudson.util.Secret;
 import org.apache.commons.lang3.Validate;
 import org.jenkinsci.plugins.github.GitHubPlugin;
 import org.jenkinsci.plugins.github.admin.GitHubHookRegisterProblemMonitor;
+import org.jenkinsci.plugins.github.config.GitHubServerConfig;
 import org.jenkinsci.plugins.github.config.HookSecretConfig;
 import org.jenkinsci.plugins.github.extension.GHEventsSubscriber;
-import org.jenkinsci.plugins.github.util.FluentIterableWrapper;
 import org.jenkinsci.plugins.github.util.misc.NullSafeFunction;
 import org.jenkinsci.plugins.github.util.misc.NullSafePredicate;
 import org.kohsuke.github.GHEvent;
@@ -32,12 +32,16 @@ import java.util.Optional;
 import java.util.Set;
 
 import static com.cloudbees.jenkins.GitHubRepositoryNameContributor.parseAssociatedNames;
+import static com.google.common.base.Predicates.and;
+import static com.google.common.base.Predicates.not;
 import static com.google.common.base.Predicates.notNull;
 import static com.google.common.base.Predicates.or;
 import static java.lang.String.format;
 import static org.jenkinsci.plugins.github.config.GitHubServerConfig.allowedToManageHooks;
 import static org.jenkinsci.plugins.github.extension.GHEventsSubscriber.extractEvents;
 import static org.jenkinsci.plugins.github.extension.GHEventsSubscriber.isApplicableFor;
+import static org.jenkinsci.plugins.github.internal.GitHubCredentials.find;
+import static org.jenkinsci.plugins.github.internal.GitHubCredentials.isGitHubAppCredentials;
 import static org.jenkinsci.plugins.github.util.FluentIterableWrapper.from;
 
 /**
@@ -166,19 +170,36 @@ public class WebhookManager {
     }
 
     private GHRepository repoWithWebhookAccess(GitHubRepositoryName name) {
-        FluentIterableWrapper<GHRepository> reposAllowedtoManageWebhooks = from(name.resolve(allowedToManageHooks()));
-        if (!reposAllowedtoManageWebhooks.first().isPresent()) {
-            LOGGER.debug("There are no github repos configured to allow webhook management for: {}", name);
-            return null;
+        Predicate<GitHubServerConfig> withGitHubAppCredentials =
+                new NullSafePredicate<GitHubServerConfig>() {
+                    @Override
+                    protected boolean applyNullSafe(@NonNull GitHubServerConfig config) {
+                        return isGitHubAppCredentials(find(config.getCredentialsId()));
+                    }
+                };
+
+        List<GHRepository> patRepos = from(name.resolve(
+                and(allowedToManageHooks(), not(withGitHubAppCredentials))
+        )).toList();
+        com.google.common.base.Optional<GHRepository> repoWithAdminAccess =
+                from(patRepos).firstMatch(withAdminAccess());
+        if (repoWithAdminAccess.isPresent()) {
+            return repoWithAdminAccess.get();
         }
-        com.google.common.base.Optional<GHRepository> repoWithAdminAccess = reposAllowedtoManageWebhooks
-                .firstMatch(withAdminAccess());
-        if (!repoWithAdminAccess.isPresent()) {
+
+        com.google.common.base.Optional<GHRepository> gitHubAppRepo = from(name.resolve(
+                and(allowedToManageHooks(), withGitHubAppCredentials)
+        )).first();
+        if (gitHubAppRepo.isPresent()) {
+            return gitHubAppRepo.get();
+        }
+
+        if (!patRepos.isEmpty()) {
             LOGGER.info("None of the github repos configured have admin access for: {}", name);
-            return null;
+        } else {
+            LOGGER.debug("There are no github repos configured to allow webhook management for: {}", name);
         }
-        GHRepository repo = repoWithAdminAccess.get();
-        return repo;
+        return null;
     }
 
     /**

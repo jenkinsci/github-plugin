@@ -96,14 +96,13 @@ public class WebhookManagerTest {
     @Test
     void shouldDoNothingOnNoAdminRights() throws Exception {
         manager.unregisterFor(nonactive, newArrayList(active));
-        verify(manager, never()).withAdminAccess();
+        verify(repo, never()).hasAdminAccess();
         verify(manager, never()).fetchHooks();
     }
 
     @Test
     void shouldSearchBothWebAndServiceHookOnNonActiveName() throws Exception {
         doReturn(newArrayList(repo)).when(nonactive).resolve(any(Predicate.class));
-        when(repo.hasAdminAccess()).thenReturn(true);
 
         manager.unregisterFor(nonactive, newArrayList(active));
 
@@ -115,13 +114,49 @@ public class WebhookManagerTest {
     @Test
     void shouldSearchOnlyServiceHookOnActiveName() throws Exception {
         doReturn(newArrayList(repo)).when(active).resolve(any(Predicate.class));
-        when(repo.hasAdminAccess()).thenReturn(true);
 
         manager.unregisterFor(active, newArrayList(active));
 
         verify(manager, times(1)).serviceWebhookFor(HOOK_ENDPOINT);
         verify(manager, never()).webhookFor(HOOK_ENDPOINT);
         verify(manager, times(1)).fetchHooks();
+    }
+
+    @Test
+    void shouldAttemptWebhookAccessWithoutUserAdminPermission() throws Exception {
+        doReturn(Collections.emptyList(), newArrayList(repo))
+                .when(nonactive).resolve(any(Predicate.class));
+
+        manager.unregisterFor(nonactive, newArrayList(active));
+
+        verify(manager, times(1)).fetchHooks();
+        verify(repo, never()).hasAdminAccess();
+    }
+
+    @Test
+    void shouldSelectLaterPatCredentialsWithAdminPermission() throws Exception {
+        GHRepository repoWithoutAdmin = mock(GHRepository.class);
+        when(repoWithoutAdmin.hasAdminAccess()).thenReturn(false);
+        when(repo.hasAdminAccess()).thenReturn(true);
+        doReturn(newArrayList(repoWithoutAdmin, repo)).when(nonactive).resolve(any(Predicate.class));
+
+        manager.unregisterFor(nonactive, newArrayList(active));
+
+        verify(repoWithoutAdmin).hasAdminAccess();
+        verify(repo).hasAdminAccess();
+        verify(manager, times(1)).fetchHooks();
+    }
+
+    @Test
+    void shouldSkipPatCredentialsWithoutAdminPermission() throws Exception {
+        when(repo.hasAdminAccess()).thenReturn(false);
+        doReturn(newArrayList(repo), Collections.emptyList())
+                .when(nonactive).resolve(any(Predicate.class));
+
+        manager.unregisterFor(nonactive, newArrayList(active));
+
+        verify(repo).hasAdminAccess();
+        verify(manager, never()).fetchHooks();
     }
 
     @Test
@@ -164,7 +199,6 @@ public class WebhookManagerTest {
     @Test
     void shouldMergeEventsOnRegisterNewAndDeleteOldOnes() throws IOException {
         doReturn(newArrayList(repo)).when(nonactive).resolve(any(Predicate.class));
-        when(repo.hasAdminAccess()).thenReturn(true);
         Predicate<GHHook> del = spy(Predicate.class);
         when(manager.deleteWebhook()).thenReturn(del);
 
@@ -180,7 +214,6 @@ public class WebhookManagerTest {
     @Test
     void shouldNotReplaceAlreadyRegisteredHook() throws IOException {
         doReturn(newArrayList(repo)).when(nonactive).resolve(any(Predicate.class));
-        when(repo.hasAdminAccess()).thenReturn(true);
 
         GHHook hook = hook(HOOK_ENDPOINT, PUSH);
         when(repo.getHooks()).thenReturn(newArrayList(hook));
@@ -194,7 +227,6 @@ public class WebhookManagerTest {
     @Issue("JENKINS-62116")
     void shouldNotReplaceAlreadyRegisteredHookWithMoreEvents() throws IOException {
         doReturn(newArrayList(repo)).when(nonactive).resolve(any(Predicate.class));
-        when(repo.hasAdminAccess()).thenReturn(true);
 
         GHHook hook = hook(HOOK_ENDPOINT, PUSH, CREATE);
         when(repo.getHooks()).thenReturn(newArrayList(hook));
@@ -227,7 +259,6 @@ public class WebhookManagerTest {
     @Test
     void shouldReturnNullOnGettingEmptyEventsListToSubscribe() throws IOException {
         doReturn(newArrayList(repo)).when(active).resolve(any(Predicate.class));
-        when(repo.hasAdminAccess()).thenReturn(true);
 
         assertThat("empty events list not allowed to be registered",
                 forHookUrl(HOOK_ENDPOINT)
