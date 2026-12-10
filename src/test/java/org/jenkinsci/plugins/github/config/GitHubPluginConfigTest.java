@@ -30,6 +30,7 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.mockito.Mockito.mock;
 
@@ -90,6 +91,50 @@ class GitHubPluginConfigTest {
                 .next();
 
         assertSame(aerLingus, resolved);
+    }
+
+    @Test
+    void shouldSupportFindingConfigsWithoutRepositoryOwner() {
+        GitHubServerConfig config = new GitHubServerConfig("");
+        GitHub expected = mock(GitHub.class);
+        config.setCachedClient(expected);
+        GitHubPlugin.configuration().setConfigs(Collections.singletonList(config));
+
+        GitHub resolved = GitHubPlugin.configuration()
+                .findGithubConfig(input -> true)
+                .iterator()
+                .next();
+
+        assertSame(expected, resolved);
+    }
+
+    @Test
+    void shouldCreateAndCacheGitHubAppClientForRepositoryOwner() {
+        GitHubAppCredentials credentials = new GitHubAppCredentials(
+                CredentialsScope.GLOBAL,
+                "github-app",
+                "",
+                "app-id",
+                Secret.fromString("private-key")
+        );
+        SystemCredentialsProvider.getInstance().setDomainCredentialsMap(
+                Collections.singletonMap(Domain.global(), Collections.singletonList(credentials))
+        );
+        GitHubServerConfig config = new GitHubServerConfig("github-app");
+        config.setApiUrl("http://localhost:1");
+        GitHubPlugin.configuration().setConfigs(Collections.singletonList(config));
+
+        GitHub first = GitHubPlugin.configuration()
+                .findGithubConfig(input -> true, "Aer-Lingus")
+                .iterator()
+                .next();
+        GitHub second = GitHubPlugin.configuration()
+                .findGithubConfig(input -> true, "aer-lingus")
+                .iterator()
+                .next();
+
+        assertNotNull(first);
+        assertSame(first, second);
     }
 
     @Test

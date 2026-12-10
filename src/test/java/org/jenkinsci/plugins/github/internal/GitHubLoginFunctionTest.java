@@ -144,6 +144,33 @@ class GitHubLoginFunctionTest {
     }
 
     @Test
+    void rejectsBlankCredentials() throws Exception {
+        StringCredentialsImpl blankCredentials = new StringCredentialsImpl(
+                CredentialsScope.GLOBAL,
+                CREDENTIALS_ID,
+                "",
+                Secret.fromString("")
+        );
+        assertTrue(credentialsStore.updateCredentials(Domain.global(), credentials, blankCredentials));
+
+        assertNull(new GitHubLoginFunction().apply(serverConfig()));
+    }
+
+    @Test
+    void ownerContextDisablesSharedDiskCache() throws Exception {
+        githubApi.stubFor(get(urlEqualTo(REPO_PATH)).willReturn(okJson(REPO_JSON)));
+        GitHubServerConfig config = serverConfig();
+        config.setClientCacheSize(1);
+
+        GitHub github = new GitHubLoginFunction("org").apply(config);
+
+        assertNotNull(github);
+        assertEquals("repo", github.getRepository("org/repo").getName());
+        githubApi.verify(1, getRequestedFor(urlEqualTo(REPO_PATH))
+                .withHeader("Cache-Control", absent()));
+    }
+
+    @Test
     void cachedResponseIsRevalidatedWithETag() throws Exception {
         // like GitHubClientCacheCleanupTest: the disk cache in JENKINS_HOME stays open on Windows
         assumeFalse(Functions.isWindows(), "the open disk cache keeps JENKINS_HOME from being deleted on Windows");

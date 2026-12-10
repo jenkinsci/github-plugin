@@ -200,6 +200,39 @@ class GitHubServerConfigIntegrationTest {
         assertThat(attackerServlet.userRequests, equalTo(0));
     }
 
+    @Test
+    void shouldRejectBlankPat() throws Exception {
+        setupCredentials("blank-pat", "");
+        GitHubServerConfig.DescriptorImpl descriptor =
+                j.jenkins.getDescriptorByType(GitHubServerConfig.DescriptorImpl.class);
+
+        FormValidation validation;
+        try (ACLContext ignored = ACL.as2(ACL.SYSTEM2)) {
+            validation = descriptor.doVerifyCredentials(attackerUrl, "blank-pat");
+        }
+
+        assertThat(validation.kind, equalTo(FormValidation.Kind.ERROR));
+        assertThat(validation.getMessage(), containsString("Failed to validate the account"));
+        assertThat(attackerServlet.userRequests, equalTo(0));
+    }
+
+    @Test
+    void shouldRejectInvalidPat() throws Exception {
+        setupCredentials("invalid-pat", "pat-token");
+        attackerServlet.rejectUser = true;
+        GitHubServerConfig.DescriptorImpl descriptor =
+                j.jenkins.getDescriptorByType(GitHubServerConfig.DescriptorImpl.class);
+
+        FormValidation validation;
+        try (ACLContext ignored = ACL.as2(ACL.SYSTEM2)) {
+            validation = descriptor.doVerifyCredentials(attackerUrl, "invalid-pat");
+        }
+
+        assertThat(validation.kind, equalTo(FormValidation.Kind.ERROR));
+        assertThat(validation.getMessage(), containsString("Failed to validate the account"));
+        assertThat(attackerServlet.userRequests, greaterThan(0));
+    }
+
     private void setupCredentials(String credentialId, String secret) throws Exception {
         CredentialsStore store = CredentialsProvider.lookupStores(j.jenkins).iterator().next();
         // currently not required to follow the UI restriction in terms of path constraint when hitting directly the URL
@@ -212,6 +245,7 @@ class GitHubServerConfigIntegrationTest {
 
         public String secretCreds;
         private int userRequests;
+        private boolean rejectUser;
 
         @Override
         public void handle(HttpExchange he) throws IOException {
@@ -227,6 +261,10 @@ class GitHubServerConfigIntegrationTest {
         private void onUser(HttpExchange he) throws IOException {
             secretCreds = he.getRequestHeaders().getFirst("Authorization");
             userRequests++;
+            if (rejectUser) {
+                he.sendResponseHeaders(HttpURLConnection.HTTP_UNAUTHORIZED, -1);
+                return;
+            }
             HashMap<String, Object> responseData = new HashMap<>();
             responseData.put("login", "alice");
             writeJson(he, responseData);
