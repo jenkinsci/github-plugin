@@ -10,12 +10,14 @@ import org.htmlunit.HttpMethod;
 import org.htmlunit.Page;
 import org.htmlunit.WebRequest;
 import org.jenkinsci.plugins.github.GitHubPlugin;
+import org.jenkinsci.plugins.github_branch_source.GitHubAppCredentials;
 import org.jenkinsci.plugins.plaincredentials.impl.StringCredentialsImpl;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.jvnet.hudson.test.Issue;
 import org.jvnet.hudson.test.JenkinsRule;
 import org.jvnet.hudson.test.junit.jupiter.WithJenkins;
+import org.kohsuke.github.GitHub;
 
 import java.net.URL;
 import java.util.Arrays;
@@ -28,6 +30,9 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.mockito.Mockito.mock;
 
 /**
  * @author lanwen (Merkushev Kirill)
@@ -59,6 +64,77 @@ class GitHubPluginConfigTest {
         conf.setManageHooks(false);
         GitHubPlugin.configuration().getConfigs().add(conf);
         assertThat(GitHubPlugin.configuration().isManageHooks(), is(false));
+    }
+
+    @Test
+    void shouldCacheGitHubAppClientsByRepositoryOwner() throws Exception {
+        GitHubAppCredentials credentials = new GitHubAppCredentials(
+                CredentialsScope.GLOBAL,
+                "github-app",
+                "",
+                "app-id",
+                Secret.fromString("private-key")
+        );
+        SystemCredentialsProvider.getInstance().setDomainCredentialsMap(
+                Collections.singletonMap(Domain.global(), Collections.singletonList(credentials))
+        );
+        GitHubServerConfig config = new GitHubServerConfig("github-app");
+        GitHub aerLingus = mock(GitHub.class);
+        GitHub other = mock(GitHub.class);
+        config.setCachedClient("Aer-Lingus", aerLingus);
+        config.setCachedClient("Other", other);
+        GitHubPlugin.configuration().setConfigs(Collections.singletonList(config));
+
+        GitHub resolved = GitHubPlugin.configuration()
+                .findGithubConfig(input -> true, "aer-lingus")
+                .iterator()
+                .next();
+
+        assertSame(aerLingus, resolved);
+    }
+
+    @Test
+    void shouldSupportFindingConfigsWithoutRepositoryOwner() {
+        GitHubServerConfig config = new GitHubServerConfig("");
+        GitHub expected = mock(GitHub.class);
+        config.setCachedClient(expected);
+        GitHubPlugin.configuration().setConfigs(Collections.singletonList(config));
+
+        GitHub resolved = GitHubPlugin.configuration()
+                .findGithubConfig(input -> true)
+                .iterator()
+                .next();
+
+        assertSame(expected, resolved);
+    }
+
+    @Test
+    void shouldCreateAndCacheGitHubAppClientForRepositoryOwner() {
+        GitHubAppCredentials credentials = new GitHubAppCredentials(
+                CredentialsScope.GLOBAL,
+                "github-app",
+                "",
+                "app-id",
+                Secret.fromString("private-key")
+        );
+        SystemCredentialsProvider.getInstance().setDomainCredentialsMap(
+                Collections.singletonMap(Domain.global(), Collections.singletonList(credentials))
+        );
+        GitHubServerConfig config = new GitHubServerConfig("github-app");
+        config.setApiUrl("http://localhost:1");
+        GitHubPlugin.configuration().setConfigs(Collections.singletonList(config));
+
+        GitHub first = GitHubPlugin.configuration()
+                .findGithubConfig(input -> true, "Aer-Lingus")
+                .iterator()
+                .next();
+        GitHub second = GitHubPlugin.configuration()
+                .findGithubConfig(input -> true, "aer-lingus")
+                .iterator()
+                .next();
+
+        assertNotNull(first);
+        assertSame(first, second);
     }
 
     @Test

@@ -60,14 +60,32 @@ GitHub repositories, continue to **Step 3**.
 ### Automatic Mode (Jenkins manages hooks for jobs by itself)
 
 In this mode, Jenkins will automatically add/remove hook URLs to GitHub
-based on the project configuration in the background. You'll specify
-GitHub OAuth token so that Jenkins can login as you to do this.
+based on the project configuration in the background. Configure either
+a GitHub App credential or a personal access token so Jenkins can access
+the repositories.
 
 **Step 1.** Go to the global configuration and add GitHub Server Config.
 
 ![](/docs/images/ghserver-config.png)
 
-**Step 2.1.** Create your personal access token in GitHub.
+**Step 2.1.** Create a GitHub App credential or a personal access token.
+
+For GitHub App authentication, install the
+[GitHub Branch Source plugin](https://plugins.jenkins.io/github-branch-source/),
+create a **GitHub App** credential, and install the app on every repository
+Jenkins needs to access. Configure these repository permissions:
+
+- **Metadata: read**
+- **Commit statuses: read and write**
+- **Webhooks: read and write** when Jenkins manages hooks
+
+The API URI configured in the GitHub App credential must match the API URL
+of the GitHub Server Config. Repository operations provide the repository
+owner to credentials configured to infer their installation. Credentials
+with a fixed repository-access strategy must specify the correct owner.
+
+For personal access token authentication, create a token in GitHub and save
+it as a Jenkins **Secret text** credential.
 
 Plugin can help you to do it with all required scopes. Go to
 **Advanced** -\> **Manage Additional GitHub Actions** -\> **Convert
@@ -84,13 +102,14 @@ Login and Password to token**
 > domain with login and password directly, or from username and password
 > credentials.
 
-**Step 2.2.** Select previously created "Secret Text" credentials with
-GitHub OAuth token.
+**Step 2.2.** Select the previously created GitHub App or Secret Text
+credential.
 
 *Required scopes for token*
 
-To be able manage hooks your token should have **admin:org\_hook**
-scope.
+The token needs **repo** access for private repositories, **repo:status**
+to publish commit statuses, and **admin:repo\_hook** when Jenkins manages
+repository hooks.
 
 *GitHub Enterprise*
 

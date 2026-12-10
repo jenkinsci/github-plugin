@@ -158,7 +158,19 @@ public class GitHubPluginConfig extends GlobalConfiguration {
      * logs in as the given user and returns the non null connection objects
      */
     public Iterable<GitHub> findGithubConfig(Predicate<GitHubServerConfig> match) {
-        Function<GitHubServerConfig, GitHub> loginFunction = loginToGithub();
+        return findGithubConfig(match, null);
+    }
+
+    /**
+     * Filters stored configs and logs in with repository-owner context for GitHub App credentials.
+     *
+     * @param match server configuration predicate
+     * @param owner repository owner used to select a GitHub App installation
+     * @return matching authorized GitHub clients
+     * @since FIXME
+     */
+    public Iterable<GitHub> findGithubConfig(Predicate<GitHubServerConfig> match, String owner) {
+        Function<GitHubServerConfig, GitHub> loginFunction = loginToGithub(owner);
         if (Objects.isNull(loginFunction)) {
             return Collections.emptyList();
         }
